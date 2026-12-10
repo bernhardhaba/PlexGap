@@ -6,6 +6,7 @@ import datetime
 import json
 import os
 import py_compile
+import re
 import shutil
 import ssl
 import sys
@@ -91,6 +92,16 @@ def connect(token, machine_id, url=""):
 def plex_get(conn, path):
     uri, tok = conn
     return get_json(uri + path, {"X-Plex-Token": tok}, verify=False, timeout=60)
+
+
+def split_media_path(path):
+    """Zerlegt einen Plex-Dateipfad (Linux oder Windows) in (Serienordner, Dateiname)."""
+    cut = max(path.rfind("/"), path.rfind("\\"))
+    folder, name = path[:max(cut, 0)], path[cut + 1:]
+    up = max(folder.rfind("/"), folder.rfind("\\"))
+    if up > 0 and re.match(r"(?i)(season|staffel|saison|temporada|specials|s(?=\d))[ ._-]*\d*$", folder[up + 1:]):
+        folder = folder[:up]  # Staffel-Unterordner weglassen
+    return folder, name
 
 
 # ---------- TVmaze ----------
@@ -274,7 +285,15 @@ def scan(job, token, machine_id, section, url="", resume=False):
                 leaves = plex_get(conn, f"/library/metadata/{s['ratingKey']}/allLeaves")["MediaContainer"].get("Metadata", [])
                 have = set()
                 have_bytes = have_n = total = 0
+                season_files, dirs = {}, set()  # für die Mouseover-Anzeige
                 for l in leaves:
+                    for med in l.get("Media") or []:
+                        for p in med.get("Part") or []:
+                            if p.get("file"):
+                                folder, name = split_media_path(p["file"])
+                                if folder:
+                                    dirs.add(folder)
+                                season_files.setdefault(l.get("parentIndex"), []).append(name)
                     part = ((l.get("Media") or [{}])[0].get("Part") or [{}])[0]
                     if part.get("size"):
                         have_bytes += part["size"]
@@ -305,6 +324,10 @@ def scan(job, token, machine_id, section, url="", resume=False):
                                                      "name": e.get("name", ""), "airdate": e["airdate"]})
                     entry["fs"] = sum(1 for t_, m_ in per_season.values() if m_ == t_)  # ganze Staffeln fehlen
                 entry["total"] = total
+                entry["dirs"] = sorted(dirs)
+                # Dateinamen nur für Staffeln mit Lücken speichern, damit die Ergebnisdatei klein bleibt
+                entry["files"] = {str(se): sorted(season_files.get(se, []))
+                                  for se in {x["s"] for x in entry["missing"]}}
                 entry["bpe"] = (have_bytes / have_n) if have_n else 0  # Bytes pro vorhandener Folge
             except Exception as ex:
                 entry["note"] = f"Fehler: {ex}"

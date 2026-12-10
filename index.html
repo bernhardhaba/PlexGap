@@ -33,6 +33,8 @@ details.done{opacity:.55}
 details.done>summary{text-decoration:line-through}
 details.done>summary .chk{text-decoration:none}
 summary span{color:var(--mut);font-weight:400}
+summary .ttl{font-weight:600}
+li>b[title]{cursor:help;text-decoration:underline dotted;text-underline-offset:3px}
 ul{margin:8px 0 0;padding-left:0;list-style:none}
 li{padding:2px 0;font-size:.95em}
 code{background:var(--bg);padding:1px 6px;border-radius:4px}
@@ -135,6 +137,8 @@ chkOff:['Haken entfernen','Remove check mark','Retirer la coche','Quitar la marc
 delTitle:['Dauerhaft ausblenden','Hide permanently','Masquer définitivement','Ocultar permanentemente'],
 season:['Staffel {s}:','Season {s}:','Saison {s} :','Temporada {s}:'],
 nMiss:['{n} fehlen','{n} missing','{n} manquants','faltan {n}'],
+haveFiles:['Vorhandene Dateien dieser Staffel ({n}):','Files you have from this season ({n}):','Fichiers présents pour cette saison ({n}) :','Archivos que tienes de esta temporada ({n}):'],
+noFiles:['Von dieser Staffel ist noch keine Datei vorhanden.','You have no files from this season yet.','Aucun fichier de cette saison pour l’instant.','Todavía no tienes archivos de esta temporada.'],
 statH:['Statistik','Statistics','Statistiques','Estadísticas'],
 tSeries:['Serien geprüft','series checked','séries analysées','series analizadas'],
 tGaps:['mit fehlenden Folgen','with missing episodes','avec épisodes manquants','con episodios que faltan'],
@@ -437,6 +441,14 @@ function showStats(j){
   if(hc) hc.onclick=async e=>{e.preventDefault();if(!confirm(t('confirmHist')))return;
     await api('/api/history/clear',{method:'POST'});hist=[];showStats(lastStatsJ)};
 }
+// Mouseover: Serienordner bzw. vorhandene Dateien einer Staffel (alte Ergebnisse haben diese Angaben noch nicht)
+const tip=s=>s?` title="${esc(s)}"`:'';
+function fileTip(r,s){
+  if(!r.files) return '';
+  const f=r.files[s]||[];
+  if(!f.length) return t('noFiles');
+  return t('haveFiles',{n:f.length})+'\n'+f.slice(0,30).join('\n')+(f.length>30?'\n'+t('more',{n:f.length-30}):'');
+}
 function render(j,deletable){
   showStats(j);
   const open=new Set([...document.querySelectorAll('details[open]')].map(d=>d.dataset.t));
@@ -444,10 +456,10 @@ function render(j,deletable){
   $('out').innerHTML=rs.map(r=>{
     const bySeason={};r.missing.forEach(m=>(bySeason[m.s]??=[]).push(m));
     const body=r.missing.length?Object.entries(bySeason).map(([s,l])=>
-      `<li><b>${esc(t('season',{s}))}</b> ${esc(t('nMiss',{n:l.length}))}<ul>${l.map(m=>`<li><code>S${pad(m.s)}E${pad(m.e)}</code> ${esc(m.name)} <span class="mut">(${m.airdate})</span></li>`).join('')}</ul></li>`).join('')
+      `<li><b${tip(fileTip(r,s))}>${esc(t('season',{s}))}</b> ${esc(t('nMiss',{n:l.length}))}<ul>${l.map(m=>`<li><code>S${pad(m.s)}E${pad(m.e)}</code> ${esc(m.name)} <span class="mut">(${m.airdate})</span></li>`).join('')}</ul></li>`).join('')
       :'';
     const dn=doneSet.has(r.title);
-    return `<details data-t="${esc(r.title)}"${open.has(r.title)?' open':''}${dn?' class="done"':''}><summary><button class="chk" data-done="${esc(r.title)}" title="${esc(t(dn?'chkOff':'chkOn'))}" aria-pressed="${dn}">${dn?'☑':'☐'}</button>${esc(r.title)} <span>${r.missing.length?esc(t('nMiss',{n:r.missing.length})):''}${r.note?' – '+esc(srv(r.note)):''}</span>${deletable?` <button data-del="${esc(r.title)}" title="${esc(t('delTitle'))}" style="float:right;padding:0 8px">✕</button>`:''}</summary><ul>${body}</ul></details>`;
+    return `<details data-t="${esc(r.title)}"${open.has(r.title)?' open':''}${dn?' class="done"':''}><summary><button class="chk" data-done="${esc(r.title)}" title="${esc(t(dn?'chkOff':'chkOn'))}" aria-pressed="${dn}">${dn?'☑':'☐'}</button><b class="ttl"${tip((r.dirs||[]).join('\n'))}>${esc(r.title)}</b> <span>${r.missing.length?esc(t('nMiss',{n:r.missing.length})):''}${r.note?' – '+esc(srv(r.note)):''}</span>${deletable?` <button data-del="${esc(r.title)}" title="${esc(t('delTitle'))}" style="float:right;padding:0 8px">✕</button>`:''}</summary><ul>${body}</ul></details>`;
   }).join('');
 }
 applyLang();
