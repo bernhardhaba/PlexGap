@@ -134,6 +134,13 @@ partialStatus:[' (gestoppt, nur {p} Serien geprüft)',' (stopped, only {p} serie
 confirmClear:['Gespeichertes Ergebnis komplett löschen?','Delete the saved result completely?','Supprimer complètement le résultat enregistré ?','¿Borrar por completo el resultado guardado?'],
 chkOn:['Als erledigt abhaken','Mark as done','Marquer comme terminé','Marcar como hecho'],
 chkOff:['Haken entfernen','Remove check mark','Retirer la coche','Quitar la marca'],
+rescanTitle:['Diese Serie neu prüfen','Rescan this series','Analyser à nouveau cette série','Volver a analizar esta serie'],
+rescanning:['Prüfe „{t}“ …','Checking “{t}” …','Analyse de « {t} » …','Analizando «{t}» …'],
+rescanDone:['„{t}“ neu geprüft – fehlende Folgen: {n}.','“{t}” rescanned – missing episodes: {n}.','« {t} » analysée – épisodes manquants : {n}.','«{t}» analizada – episodios que faltan: {n}.'],
+rescanFull:['„{t}“ ist jetzt vollständig.','“{t}” is now complete.','« {t} » est maintenant complète.','«{t}» ya está completa.'],
+srvBusy:['Während eines Suchlaufs nicht möglich','Not possible while a scan is running','Impossible pendant une analyse','No es posible durante un análisis'],
+srvNotSaved:['Serie nicht im gespeicherten Ergebnis','Series is not in the saved result','Série absente du résultat enregistré','La serie no está en el resultado guardado'],
+srvGone:['Serie in Plex nicht mehr gefunden','Series no longer found in Plex','Série introuvable dans Plex','La serie ya no está en Plex'],
 delTitle:['Dauerhaft ausblenden','Hide permanently','Masquer définitivement','Ocultar permanentemente'],
 season:['Staffel {s}:','Season {s}:','Saison {s} :','Temporada {s}:'],
 nMiss:['{n} fehlen','{n} missing','{n} manquants','faltan {n}'],
@@ -196,7 +203,7 @@ const li=()=>Math.max(0,LANGS.findIndex(l=>l[0]===lang));
 const loc=()=>LANGS[li()][2];
 const t=(k,v)=>{let s=(K[k]||[k])[li()]??K[k][0];if(v)for(const x in v)s=s.split('{'+x+'}').join(v[x]);return s};
 // Servermeldungen (deutsch) in die gewählte Sprache übersetzen
-const SRV_EXACT={'Serie bei TVmaze nicht gefunden':'srvNF','Aktuell':'srvCur','Keine Verbindung zum Plex-Server möglich':'srvNoConn','Heruntergeladene Dateien sehen nicht richtig aus':'srvBadFiles','Aktualisiert, starte neu …':'updDone'};
+const SRV_EXACT={'Während eines Suchlaufs nicht möglich':'srvBusy','Serie nicht im gespeicherten Ergebnis':'srvNotSaved','Serie in Plex nicht mehr gefunden':'srvGone','Serie bei TVmaze nicht gefunden':'srvNF','Aktuell':'srvCur','Keine Verbindung zum Plex-Server möglich':'srvNoConn','Heruntergeladene Dateien sehen nicht richtig aus':'srvBadFiles','Aktualisiert, starte neu …':'updDone'};
 const SRV_PREFIX=[['Fehler: ','srvErr'],['Update fehlgeschlagen: ','srvUpdFail'],['Update-Prüfung fehlgeschlagen: ','srvChkFail']];
 const srv=s=>{s=String(s==null?'':s);if(SRV_EXACT[s])return t(SRV_EXACT[s]);
   for(const [p,k] of SRV_PREFIX) if(s.startsWith(p)) return K[k][li()]+s.slice(p.length);return s};
@@ -343,7 +350,24 @@ $('btnClear').onclick=async()=>{
   if(!confirm(t('confirmClear'))) return;
   await api('/api/last/clear',{method:'POST'});showLast();
 };
-let doneSet=new Set();
+let doneSet=new Set(),rescanning=false;
+// Einzelne Serie neu prüfen; währenddessen kein zweiter Lauf
+async function rescan(title){
+  rescanning=true;
+  const lock=['btnScan','btnClear'];
+  lock.forEach(i=>$(i).disabled=true);
+  document.querySelectorAll('button[data-rescan]').forEach(x=>x.disabled=true);
+  setStatus(()=>t('rescanning',{t:title}));
+  let msg;
+  try{
+    const r=await api('/api/rescan',{method:'POST',body:JSON.stringify({url:$('url').value,section:$('lib').value,title})});
+    msg=[()=>r.missing?t('rescanDone',{t:title,n:r.missing}):r.note?title+': '+srv(r.note):t('rescanFull',{t:title})];
+  }catch(err){const m=err.message;msg=[()=>'<span class="err">'+esc(srv(m))+'</span>',true]}
+  rescanning=false;
+  lock.forEach(i=>$(i).disabled=false);
+  await showLast();
+  setStatus(...msg);
+}
 $('out').onclick=async e=>{
   const c=e.target.closest('button[data-done]');
   if(c){
@@ -355,6 +379,8 @@ $('out').onclick=async e=>{
     try{await api('/api/done',{method:'POST',body:JSON.stringify({title:ttl,done:on})})}catch(err){}
     return;
   }
+  const re=e.target.closest('button[data-rescan]');
+  if(re){e.preventDefault();e.stopPropagation();if(!scanning&&!rescanning) rescan(re.dataset.rescan);return}
   const b=e.target.closest('button[data-del]'); if(!b) return;
   e.preventDefault();
   await api('/api/last/remove',{method:'POST',body:JSON.stringify({title:b.dataset.del})});
@@ -459,7 +485,7 @@ function render(j,deletable){
       `<li><b${tip(fileTip(r,s))}>${esc(t('season',{s}))}</b> ${esc(t('nMiss',{n:l.length}))}<ul>${l.map(m=>`<li><code>S${pad(m.s)}E${pad(m.e)}</code> ${esc(m.name)} <span class="mut">(${m.airdate})</span></li>`).join('')}</ul></li>`).join('')
       :'';
     const dn=doneSet.has(r.title);
-    return `<details data-t="${esc(r.title)}"${open.has(r.title)?' open':''}${dn?' class="done"':''}><summary><button class="chk" data-done="${esc(r.title)}" title="${esc(t(dn?'chkOff':'chkOn'))}" aria-pressed="${dn}">${dn?'☑':'☐'}</button><b class="ttl"${tip((r.dirs||[]).join('\n'))}>${esc(r.title)}</b> <span>${r.missing.length?esc(t('nMiss',{n:r.missing.length})):''}${r.note?' – '+esc(srv(r.note)):''}</span>${deletable?` <button data-del="${esc(r.title)}" title="${esc(t('delTitle'))}" style="float:right;padding:0 8px">✕</button>`:''}</summary><ul>${body}</ul></details>`;
+    return `<details data-t="${esc(r.title)}"${open.has(r.title)?' open':''}${dn?' class="done"':''}><summary><button class="chk" data-done="${esc(r.title)}" title="${esc(t(dn?'chkOff':'chkOn'))}" aria-pressed="${dn}">${dn?'☑':'☐'}</button><b class="ttl"${tip((r.dirs||[]).join('\n'))}>${esc(r.title)}</b> <span>${r.missing.length?esc(t('nMiss',{n:r.missing.length})):''}${r.note?' – '+esc(srv(r.note)):''}</span>${deletable?` <button data-del="${esc(r.title)}" title="${esc(t('delTitle'))}" style="float:right;padding:0 8px">✕</button><button data-rescan="${esc(r.title)}" title="${esc(t('rescanTitle'))}"${scanning||rescanning?' disabled':''} style="float:right;padding:0 8px;margin-right:6px">↻</button>`:''}</summary><ul>${body}</ul></details>`;
   }).join('');
 }
 applyLang();

@@ -245,6 +245,104 @@ def record_history(section, agg, results):
     save_history(h)
 
 
+def analyze_show(conn, s, today):
+    """Prüft eine Serie. Liefert (Eintrag, Summen) bzw. (Eintrag, None) bei einem Fehler."""
+    rk = str(s["ratingKey"])
+    entry = {"title": s["title"], "year": s.get("year"), "missing": [], "note": None, "rk": rk}
+    try:
+        guids = [g["id"] for g in s.get("Guid", [])]
+        leaves = plex_get(conn, f"/library/metadata/{s['ratingKey']}/allLeaves")["MediaContainer"].get("Metadata", [])
+        have = set()
+        have_bytes = have_n = total = 0
+        season_files, dirs = {}, set()  # für die Mouseover-Anzeige
+        for l in leaves:
+            for med in l.get("Media") or []:
+                for p in med.get("Part") or []:
+                    if p.get("file"):
+                        folder, name = split_media_path(p["file"])
+                        if folder:
+                            dirs.add(folder)
+                        season_files.setdefault(l.get("parentIndex"), []).append(name)
+            part = ((l.get("Media") or [{}])[0].get("Part") or [{}])[0]
+            if part.get("size"):
+                have_bytes += part["size"]
+                have_n += 1
+            se, ep = l.get("parentIndex"), l.get("index")
+            if se is None or ep is None:
+                continue
+            for n in range(ep, (l.get("indexEnd") or ep) + 1):
+                have.add((se, n))
+        show = tvmaze_find(s["title"], guids)
+        tid = show["id"] if show else None
+        if tid is None:
+            entry["note"] = "Serie bei TVmaze nicht gefunden"
+        else:
+            time.sleep(0.15)
+            per_season = {}
+            for e in tvmaze_episodes(tid):
+                if not e.get("number") or e["season"] < 1:
+                    continue  # Specials ignorieren
+                if not e.get("airdate") or e["airdate"] > today:
+                    continue  # noch nicht ausgestrahlt
+                total += 1
+                ps = per_season.setdefault(e["season"], [0, 0])
+                ps[0] += 1
+                if (e["season"], e["number"]) not in have:
+                    ps[1] += 1
+                    entry["missing"].append({"s": e["season"], "e": e["number"],
+                                             "name": e.get("name", ""), "airdate": e["airdate"]})
+            entry["fs"] = sum(1 for t_, m_ in per_season.values() if m_ == t_)  # ganze Staffeln fehlen
+        entry["total"] = total
+        entry["dirs"] = sorted(dirs)
+        # Dateinamen nur für Staffeln mit Lücken speichern, damit die Ergebnisdatei klein bleibt
+        entry["files"] = {str(se): sorted(season_files.get(se, []))
+                          for se in {x["s"] for x in entry["missing"]}}
+        entry["bpe"] = (have_bytes / have_n) if have_n else 0  # Bytes pro vorhandener Folge
+    except Exception as ex:
+        entry["note"] = f"Fehler: {ex}"
+    else:
+        return entry, {"t": total, "b": have_bytes, "n": have_n}
+    return entry, None
+
+
+def rescan_show(token, section, title, url=""):
+    """Prüft eine einzelne Serie neu und aktualisiert das gespeicherte Ergebnis."""
+    d = load_last()
+    old = next((r for r in d["results"] if r["title"] == title), None)
+    if not old or d.get("section") != section:
+        raise RuntimeError("Serie nicht im gespeicherten Ergebnis")
+    conn = connect(token, "", url)
+    rk = old.get("rk")
+    s = None
+    try:
+        meta = plex_get(conn, f"/library/metadata/{rk}?includeGuids=1")["MediaContainer"].get("Metadata", [])
+        s = next((m for m in meta if m.get("title") == title), None)
+    except urllib.error.HTTPError:
+        pass
+    if s is None:  # in Plex neu angelegt: andere ID, über den Titel suchen
+        shows = plex_get(conn, f"/library/sections/{section}/all?type=2&includeGuids=1")["MediaContainer"].get("Metadata", [])
+        s = next((m for m in shows if m["title"] == title), None)
+    if s is None:
+        raise RuntimeError("Serie in Plex nicht mehr gefunden")
+    _tvmaze_eps.clear()
+    entry, stats = analyze_show(conn, s, datetime.date.today().isoformat())
+    if not stats:
+        raise RuntimeError(entry["note"])  # altes Ergebnis behalten
+    d = load_last()  # neu laden: währenddessen kann etwas ausgeblendet worden sein
+    if not any(r["title"] == title for r in d["results"]):
+        raise RuntimeError("Serie nicht im gespeicherten Ergebnis")
+    d["results"] = [r for r in d["results"] if r["title"] != title]
+    if entry["missing"] or entry["note"]:
+        d["results"].append(entry)
+    new_rk = entry["rk"]
+    d["checked"] = sorted((set(d.get("checked", [])) - {rk}) | {new_rk})
+    shows_stats = d.setdefault("shows", {})
+    shows_stats.pop(rk, None)
+    shows_stats[new_rk] = stats
+    save_last(d)
+    return {"missing": len(entry["missing"]), "note": entry["note"]}
+
+
 # ---------- Scan-Job ----------
 jobs = {}
 
@@ -279,61 +377,10 @@ def scan(job, token, machine_id, section, url="", resume=False):
                 continue
             job["results"] = [r for r in job["results"] if r["title"] != s["title"]]
             job["current"] = s["title"]
-            entry = {"title": s["title"], "year": s.get("year"), "missing": [], "note": None, "rk": rk}
-            try:
-                guids = [g["id"] for g in s.get("Guid", [])]
-                leaves = plex_get(conn, f"/library/metadata/{s['ratingKey']}/allLeaves")["MediaContainer"].get("Metadata", [])
-                have = set()
-                have_bytes = have_n = total = 0
-                season_files, dirs = {}, set()  # für die Mouseover-Anzeige
-                for l in leaves:
-                    for med in l.get("Media") or []:
-                        for p in med.get("Part") or []:
-                            if p.get("file"):
-                                folder, name = split_media_path(p["file"])
-                                if folder:
-                                    dirs.add(folder)
-                                season_files.setdefault(l.get("parentIndex"), []).append(name)
-                    part = ((l.get("Media") or [{}])[0].get("Part") or [{}])[0]
-                    if part.get("size"):
-                        have_bytes += part["size"]
-                        have_n += 1
-                    se, ep = l.get("parentIndex"), l.get("index")
-                    if se is None or ep is None:
-                        continue
-                    for n in range(ep, (l.get("indexEnd") or ep) + 1):
-                        have.add((se, n))
-                show = tvmaze_find(s["title"], guids)
-                tid = show["id"] if show else None
-                if tid is None:
-                    entry["note"] = "Serie bei TVmaze nicht gefunden"
-                else:
-                    time.sleep(0.15)
-                    per_season = {}
-                    for e in tvmaze_episodes(tid):
-                        if not e.get("number") or e["season"] < 1:
-                            continue  # Specials ignorieren
-                        if not e.get("airdate") or e["airdate"] > today:
-                            continue  # noch nicht ausgestrahlt
-                        total += 1
-                        ps = per_season.setdefault(e["season"], [0, 0])
-                        ps[0] += 1
-                        if (e["season"], e["number"]) not in have:
-                            ps[1] += 1
-                            entry["missing"].append({"s": e["season"], "e": e["number"],
-                                                     "name": e.get("name", ""), "airdate": e["airdate"]})
-                    entry["fs"] = sum(1 for t_, m_ in per_season.values() if m_ == t_)  # ganze Staffeln fehlen
-                entry["total"] = total
-                entry["dirs"] = sorted(dirs)
-                # Dateinamen nur für Staffeln mit Lücken speichern, damit die Ergebnisdatei klein bleibt
-                entry["files"] = {str(se): sorted(season_files.get(se, []))
-                                  for se in {x["s"] for x in entry["missing"]}}
-                entry["bpe"] = (have_bytes / have_n) if have_n else 0  # Bytes pro vorhandener Folge
-            except Exception as ex:
-                entry["note"] = f"Fehler: {ex}"
-            else:
+            entry, stats = analyze_show(conn, s, today)
+            if stats:
                 checked.add(rk)  # Fehlerhafte Serien werden beim Fortsetzen erneut versucht
-                shows_stats[rk] = {"t": total, "b": have_bytes, "n": have_n}
+                shows_stats[rk] = stats
             job["results"].append(entry)
             job["done"] += 1
         # Während des Laufs ausgeblendete Serien nicht wieder ins Ergebnis schreiben
@@ -581,6 +628,10 @@ class H(BaseHTTPRequestHandler):
                         save_last(d)
                         restored = True
                 self.send({"ignored": ign, "restored": restored})
+            elif u.path == "/api/rescan":
+                if any(j["state"] == "running" for j in jobs.values()):
+                    raise RuntimeError("Während eines Suchlaufs nicht möglich")
+                self.send(rescan_show(tok, data["section"], data.get("title"), data.get("url", "")))
             elif u.path == "/api/scan":
                 jid = uuid.uuid4().hex
                 jobs[jid] = {"state": "running", "total": 0, "done": 0, "current": "", "results": []}
