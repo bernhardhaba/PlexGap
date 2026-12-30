@@ -339,7 +339,7 @@ async function showLast(){
   showIgnored();
   const d=await api('/api/last');
   try{hist=await api('/api/history')}catch(e){}
-  try{doneSet=new Set(await api('/api/done'))}catch(e){}
+  try{doneMap=await api('/api/done')}catch(e){}
   last=d;updateScanBtn();
   render(d,true);
   $('btnClear').disabled=scanning||!d.results.length;
@@ -350,7 +350,13 @@ $('btnClear').onclick=async()=>{
   if(!confirm(t('confirmClear'))) return;
   await api('/api/last/clear',{method:'POST'});showLast();
 };
-let doneSet=new Set(),rescanning=false;
+let doneMap={},rescanning=false;
+const mKey=m=>`${m.s}|${m.e}`;
+// Erledigt bleibt eine Serie nur, solange keine Folge fehlt, die beim Abhaken noch nicht gefehlt hat
+const isDone=r=>{const k=Object.hasOwn(doneMap,r.title)?doneMap[r.title]:undefined;
+  if(k===undefined) return false;
+  if(k===null) return true;
+  const s=new Set(k);return r.missing.every(m=>s.has(mKey(m)))};
 // Einzelne Serie neu prüfen; währenddessen kein zweiter Lauf
 async function rescan(title){
   rescanning=true;
@@ -372,11 +378,13 @@ $('out').onclick=async e=>{
   const c=e.target.closest('button[data-done]');
   if(c){
     e.preventDefault();e.stopPropagation(); // Zeile nicht auf-/zuklappen
-    const ttl=c.dataset.done,on=!doneSet.has(ttl);
-    on?doneSet.add(ttl):doneSet.delete(ttl);
+    const ttl=c.dataset.done,on=c.getAttribute('aria-pressed')!=='true';
+    const r=((lastStatsJ||{}).results||[]).find(x=>x.title===ttl);
+    const keys=r?r.missing.map(mKey):null; // Haken gilt nur für die jetzt fehlenden Folgen
+    on?doneMap[ttl]=keys:delete doneMap[ttl];
     c.textContent=on?'☑':'☐';c.setAttribute('aria-pressed',on);c.title=t(on?'chkOff':'chkOn');
     c.closest('details').classList.toggle('done',on);
-    try{await api('/api/done',{method:'POST',body:JSON.stringify({title:ttl,done:on})})}catch(err){}
+    try{await api('/api/done',{method:'POST',body:JSON.stringify({title:ttl,done:on,keys})})}catch(err){}
     return;
   }
   const re=e.target.closest('button[data-rescan]');
@@ -484,7 +492,7 @@ function render(j,deletable){
     const body=r.missing.length?Object.entries(bySeason).map(([s,l])=>
       `<li><b${tip(fileTip(r,s))}>${esc(t('season',{s}))}</b> ${esc(t('nMiss',{n:l.length}))}<ul>${l.map(m=>`<li><code>S${pad(m.s)}E${pad(m.e)}</code> ${esc(m.name)} <span class="mut">(${m.airdate})</span></li>`).join('')}</ul></li>`).join('')
       :'';
-    const dn=doneSet.has(r.title);
+    const dn=isDone(r);
     return `<details data-t="${esc(r.title)}"${open.has(r.title)?' open':''}${dn?' class="done"':''}><summary><button class="chk" data-done="${esc(r.title)}" title="${esc(t(dn?'chkOff':'chkOn'))}" aria-pressed="${dn}">${dn?'☑':'☐'}</button><b class="ttl"${tip((r.dirs||[]).join('\n'))}>${esc(r.title)}</b> <span>${r.missing.length?esc(t('nMiss',{n:r.missing.length})):''}${r.note?' – '+esc(srv(r.note)):''}</span>${deletable?` <button data-del="${esc(r.title)}" title="${esc(t('delTitle'))}" style="float:right;padding:0 8px">✕</button><button data-rescan="${esc(r.title)}" title="${esc(t('rescanTitle'))}"${scanning||rescanning?' disabled':''} style="float:right;padding:0 8px;margin-right:6px">↻</button>`:''}</summary><ul>${body}</ul></details>`;
   }).join('');
 }

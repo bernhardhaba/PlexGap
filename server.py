@@ -181,13 +181,27 @@ def save_ignored(items):
 DONE_FILE = os.path.join(HERE, "done.json")
 
 
+def missing_keys(entry):
+    return [f'{m["s"]}|{m["e"]}' for m in entry["missing"]]
+
+
 def load_done():
+    """{Titel: Folgen, die beim Abhaken gefehlt haben}. None = noch keinem Stand zugeordnet."""
     with _lock:
         try:
             with open(DONE_FILE, encoding="utf-8") as f:
-                return json.load(f)
+                items = json.load(f)
         except Exception:
-            return []
+            return {}
+    if isinstance(items, list):  # altes Format: nur Titel
+        items = dict.fromkeys(items)
+    if None in items.values():
+        now = {r["title"]: missing_keys(r) for r in load_last()["results"]}
+        found = {t: now[t] for t, k in items.items() if k is None and t in now}
+        if found:
+            items.update(found)
+            save_done(items)
+    return items
 
 
 def save_done(items):
@@ -585,9 +599,10 @@ class H(BaseHTTPRequestHandler):
                 self.send({"ok": True})
             elif u.path == "/api/done":
                 title = data.get("title")
-                items = [t for t in load_done() if t != title]
+                items = load_done()
+                items.pop(title, None)
                 if data.get("done") and title:
-                    items.append(title)
+                    items[title] = data.get("keys")
                 save_done(items)
                 self.send(items)
             elif u.path == "/api/stop":
